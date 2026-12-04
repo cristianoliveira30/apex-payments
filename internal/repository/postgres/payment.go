@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"apex-payments/internal/domain"
@@ -35,11 +36,21 @@ func (r *Repo) Create(ctx context.Context, p *domain.Payment) error {
 		RETURNING `+cols,
 		p.ExternalID, p.IdempotencyKey, p.AmountCents, p.Method, p.Status, p.Description, p.CustomerName, p.CustomerEmail, p.PixCopyPaste)
 	saved, err := scan(row)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "payments_idempotency_key_key" {
+		return domain.ErrDuplicateKey
+	}
 	if err != nil {
 		return err
 	}
 	*p = *saved
 	return nil
+}
+
+func (r *Repo) AttachCharge(ctx context.Context, id string, c domain.ChargeResult) error {
+	_, err := r.db.Exec(ctx, `UPDATE payments SET external_id = $2, pix_copy_paste = nullif($3,''), status = $4, updated_at = now()
+		WHERE id = $1`, id, c.ExternalID, c.PixCopyPaste, c.Status)
+	return err
 }
 
 func (r *Repo) GetByID(ctx context.Context, id string) (*domain.Payment, error) {

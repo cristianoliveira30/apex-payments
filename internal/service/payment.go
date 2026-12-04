@@ -52,7 +52,9 @@ func (in CreateInput) validate() error {
 	return nil
 }
 
-// Create persists the payment as PENDING, then registers it at the gateway.
+// Create persists the payment as PENDING first, then registers it at the gateway.
+// Saving first lets the UNIQUE idempotency key in the database decide which of two
+// concurrent identical requests wins, so the gateway is charged at most once.
 // Retrying with the same Idempotency-Key returns the original payment.
 func (s *PaymentService) Create(ctx context.Context, in CreateInput) (*domain.Payment, bool, error) {
 	if err := in.validate(); err != nil {
@@ -75,15 +77,26 @@ func (s *PaymentService) Create(ctx context.Context, in CreateInput) (*domain.Pa
 		CustomerName:   strings.TrimSpace(in.CustomerName),
 		CustomerEmail:  in.CustomerEmail,
 	}
-	res, err := s.gateway.CreateCharge(ctx, *p)
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: %v", domain.ErrGateway, err)
-	}
-	p.ExternalID, p.Status, p.PixCopyPaste = res.ExternalID, res.Status, res.PixCopyPaste
-	if err := s.repo.Create(ctx, p); err != nil {
+	if err := s.repo.Create(ctx, p); errors.Is(err, domain.ErrDuplicateKey) {
+		// lost the race to a concurrent request with the same key
+		existing, err := s.repo.GetByIdempotencyKey(ctx, in.IdempotencyKey)
+		return existing, false, err
+	} else if err != nil {
 		return nil, false, err
 	}
-	return p, true, nil
+
+	res, err := s.gateway.CreateCharge(ctx, *p)
+	if err != nil {
+		if uerr := s.repo.UpdateStatus(ctx, p.ID, domain.StatusPending, domain.StatusFailed); uerr != nil {
+			return nil, false, errors.Join(fmt.Errorf("%w: %v", domain.ErrGateway, err), uerr)
+		}
+		return nil, false, fmt.Errorf("%w: %v", domain.ErrGateway, err)
+	}
+	if err := s.repo.AttachCharge(ctx, p.ID, res); err != nil {
+		return nil, false, err
+	}
+	saved, err := s.repo.GetByID(ctx, p.ID)
+	return saved, true, err
 }
 
 func (s *PaymentService) Get(ctx context.Context, id string) (*domain.Payment, error) {

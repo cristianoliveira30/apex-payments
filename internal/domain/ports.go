@@ -17,7 +17,10 @@ type ChargeResult struct {
 
 // PaymentRepository is the outbound port to persistence.
 type PaymentRepository interface {
+	// Create returns ErrDuplicateKey if the idempotency key is already taken.
 	Create(ctx context.Context, p *Payment) error
+	// AttachCharge stores the gateway result on a payment created locally.
+	AttachCharge(ctx context.Context, id string, c ChargeResult) error
 	GetByID(ctx context.Context, id string) (*Payment, error)
 	GetByIdempotencyKey(ctx context.Context, key string) (*Payment, error)
 	List(ctx context.Context, f ListFilter) ([]Payment, error)

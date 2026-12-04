@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,15 +68,53 @@ func TestCreateIdempotent(t *testing.T) {
 	}
 }
 
-func TestCreateGatewayFailureIsNotPersisted(t *testing.T) {
+func TestCreateGatewayFailureMarksFailed(t *testing.T) {
 	repo := memory.New()
 	svc := NewPaymentService(repo, failingGateway{})
 	_, _, err := svc.Create(context.Background(), validInput())
 	if !errors.Is(err, domain.ErrGateway) {
 		t.Fatalf("want ErrGateway, got %v", err)
 	}
-	if list, _ := repo.List(context.Background(), domain.ListFilter{Limit: 10}); len(list) != 0 {
-		t.Fatalf("nothing should be persisted, got %d", len(list))
+	list, _ := repo.List(context.Background(), domain.ListFilter{Limit: 10})
+	if len(list) != 1 || list[0].Status != domain.StatusFailed {
+		t.Fatalf("want one FAILED payment, got %+v", list)
+	}
+}
+
+// countingGateway counts charges, to prove concurrent retries charge only once.
+type countingGateway struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (g *countingGateway) CreateCharge(context.Context, domain.Payment) (domain.ChargeResult, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.n++
+	return domain.ChargeResult{ExternalID: fmt.Sprintf("ch_%d", g.n), Status: domain.StatusPending}, nil
+}
+func (g *countingGateway) GetCharge(context.Context, string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{}, nil
+}
+
+func TestCreateConcurrentSameKeyChargesOnce(t *testing.T) {
+	gw := &countingGateway{}
+	svc := NewPaymentService(memory.New(), gw)
+	in := validInput()
+	in.IdempotencyKey = "double-click"
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, err := svc.Create(context.Background(), in); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if gw.n != 1 {
+		t.Fatalf("gateway charged %d times, want 1", gw.n)
 	}
 }
 

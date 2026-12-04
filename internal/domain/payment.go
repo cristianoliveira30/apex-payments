@@ -71,6 +71,7 @@ var (
 	ErrInvalidTransition = errors.New("invalid status transition")
 	ErrGateway           = errors.New("payment gateway error")
 	ErrDuplicateEvent    = errors.New("event already processed")
+	ErrDuplicateKey      = errors.New("idempotency key already used")
 )
 
 // ValidationError carries field-level messages for 422 responses.

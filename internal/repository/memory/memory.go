@@ -25,11 +25,28 @@ func New() *Repo {
 func (r *Repo) Create(_ context.Context, p *domain.Payment) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for _, e := range r.payments {
+		if p.IdempotencyKey != "" && e.IdempotencyKey == p.IdempotencyKey {
+			return domain.ErrDuplicateKey
+		}
+	}
 	r.seq++
 	p.ID = fmt.Sprintf("00000000-0000-0000-0000-%012d", r.seq)
 	p.CreatedAt = time.Now().Add(time.Duration(r.seq) * time.Millisecond)
 	p.UpdatedAt = p.CreatedAt
 	r.payments[p.ID] = *p
+	return nil
+}
+
+func (r *Repo) AttachCharge(_ context.Context, id string, c domain.ChargeResult) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.payments[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	p.ExternalID, p.PixCopyPaste, p.Status, p.UpdatedAt = c.ExternalID, c.PixCopyPaste, c.Status, time.Now()
+	r.payments[id] = p
 	return nil
 }
 

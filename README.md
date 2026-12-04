@@ -44,8 +44,8 @@ Fluxo de dependências: `http → service → domain ← (postgres, gateway)`.
 ### Fluxo
 
 1. `POST /payments` valida o corpo e, se houver `Idempotency-Key` já usada, devolve o pagamento original (`200`).
-2. O serviço cria a cobrança no gateway e recebe o `external_id` (e o código PIX, quando aplicável).
-3. A transação é persistida com status `PENDING` (`201`).
+2. A transação é persistida **primeiro**, com status `PENDING`. A `Idempotency-Key` é `UNIQUE` no banco: se duas requisições iguais chegarem ao mesmo tempo, só uma passa e a outra recebe o pagamento já criado. Assim o gateway é cobrado no máximo uma vez.
+3. O serviço cria a cobrança no gateway e salva o `external_id` (e o código PIX, quando aplicável) (`201`). Se o gateway falhar, o pagamento fica `FAILED` e a API retorna `502`; nenhuma cobrança fica sem registro local.
 4. O status é atualizado de duas formas:
    - **Webhook** `POST /webhooks/payments`: o provedor notifica a mudança (fluxo principal);
    - **Sincronização** `POST /payments/{id}/sync`: a API consulta o gateway (útil se um webhook se perder).
