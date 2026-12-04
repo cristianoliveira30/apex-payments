@@ -18,7 +18,7 @@ import (
 //go:embed docs/*
 var docsFS embed.FS
 
-var uuidRe = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 type Handler struct {
 	svc           *service.PaymentService
@@ -75,9 +75,28 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	offset, _ := strconv.Atoi(q.Get("offset"))
-	ps, err := h.svc.List(r.Context(), domain.ListFilter{Status: domain.Status(q.Get("status")), Limit: limit, Offset: max(offset, 0)})
+	status := domain.Status(q.Get("status"))
+	limit, offset, fields := 0, 0, map[string]string{}
+	if status != "" && !status.Valid() {
+		fields["status"] = "must be PENDING, PAID, FAILED, CANCELED or REFUNDED"
+	}
+	if v := q.Get("limit"); v != "" {
+		var err error
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > 100 {
+			fields["limit"] = "must be an integer between 1 and 100"
+		}
+	}
+	if v := q.Get("offset"); v != "" {
+		var err error
+		if offset, err = strconv.Atoi(v); err != nil || offset < 0 {
+			fields["offset"] = "must be a non-negative integer"
+		}
+	}
+	if len(fields) > 0 {
+		writeErr(w, 400, "INVALID_QUERY", "invalid query parameters", fields)
+		return
+	}
+	ps, err := h.svc.List(r.Context(), domain.ListFilter{Status: status, Limit: limit, Offset: offset})
 	if err != nil {
 		handleErr(w, err)
 		return
