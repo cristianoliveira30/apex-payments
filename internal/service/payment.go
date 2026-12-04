@@ -1,0 +1,119 @@
+// Package service implements the use cases, depending only on domain ports.
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/mail"
+	"strings"
+
+	"apex-payments/internal/domain"
+)
+
+type PaymentService struct {
+	repo    domain.PaymentRepository
+	gateway domain.PaymentGateway
+}
+
+func NewPaymentService(r domain.PaymentRepository, g domain.PaymentGateway) *PaymentService {
+	return &PaymentService{repo: r, gateway: g}
+}
+
+type CreateInput struct {
+	AmountCents    int64         `json:"amount_cents"`
+	Method         domain.Method `json:"method"`
+	Description    string        `json:"description"`
+	CustomerName   string        `json:"customer_name"`
+	CustomerEmail  string        `json:"customer_email"`
+	IdempotencyKey string        `json:"-"`
+}
+
+func (in CreateInput) validate() error {
+	f := map[string]string{}
+	if in.AmountCents <= 0 || in.AmountCents > 100_000_000 {
+		f["amount_cents"] = "must be between 1 and 100000000"
+	}
+	if !in.Method.Valid() {
+		f["method"] = "must be PIX, CREDIT_CARD or BOLETO"
+	}
+	if strings.TrimSpace(in.CustomerName) == "" {
+		f["customer_name"] = "required"
+	}
+	if _, err := mail.ParseAddress(in.CustomerEmail); err != nil {
+		f["customer_email"] = "invalid email"
+	}
+	if len(in.Description) > 255 {
+		f["description"] = "max 255 characters"
+	}
+	if len(f) > 0 {
+		return &domain.ValidationError{Fields: f}
+	}
+	return nil
+}
+
+// Create persists the payment as PENDING, then registers it at the gateway.
+// Retrying with the same Idempotency-Key returns the original payment.
+func (s *PaymentService) Create(ctx context.Context, in CreateInput) (*domain.Payment, bool, error) {
+	if err := in.validate(); err != nil {
+		return nil, false, err
+	}
+	if in.IdempotencyKey != "" {
+		if p, err := s.repo.GetByIdempotencyKey(ctx, in.IdempotencyKey); err == nil {
+			return p, false, nil
+		} else if !errors.Is(err, domain.ErrNotFound) {
+			return nil, false, err
+		}
+	}
+
+	p := &domain.Payment{
+		IdempotencyKey: in.IdempotencyKey,
+		AmountCents:    in.AmountCents,
+		Method:         in.Method,
+		Status:         domain.StatusPending,
+		Description:    strings.TrimSpace(in.Description),
+		CustomerName:   strings.TrimSpace(in.CustomerName),
+		CustomerEmail:  in.CustomerEmail,
+	}
+	res, err := s.gateway.CreateCharge(ctx, *p)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", domain.ErrGateway, err)
+	}
+	p.ExternalID, p.Status, p.PixCopyPaste = res.ExternalID, res.Status, res.PixCopyPaste
+	if err := s.repo.Create(ctx, p); err != nil {
+		return nil, false, err
+	}
+	return p, true, nil
+}
+
+func (s *PaymentService) Get(ctx context.Context, id string) (*domain.Payment, error) {
+	return s.repo.GetByID(ctx, id)
+}
+
+func (s *PaymentService) List(ctx context.Context, f domain.ListFilter) ([]domain.Payment, error) {
+	if f.Limit <= 0 || f.Limit > 100 {
+		f.Limit = 20
+	}
+	return s.repo.List(ctx, f)
+}
+
+// Sync pulls the current status from the gateway and applies it if the transition is valid.
+func (s *PaymentService) Sync(ctx context.Context, id string) (*domain.Payment, error) {
+	p, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.gateway.GetCharge(ctx, p.ExternalID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", domain.ErrGateway, err)
+	}
+	if res.Status != p.Status {
+		if !p.Status.CanTransitionTo(res.Status) {
+			return nil, domain.ErrInvalidTransition
+		}
+		if err := s.repo.UpdateStatus(ctx, p.ID, p.Status, res.Status); err != nil {
+			return nil, err
+		}
+	}
+	return s.repo.GetByID(ctx, id)
+}
