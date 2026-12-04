@@ -120,13 +120,13 @@ func (s *PaymentService) Sync(ctx context.Context, id string) (*domain.Payment, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", domain.ErrGateway, err)
 	}
-	if res.Status != p.Status {
-		if !p.Status.CanTransitionTo(res.Status) {
-			return nil, domain.ErrInvalidTransition
-		}
-		if err := s.repo.UpdateStatus(ctx, p.ID, p.Status, res.Status); err != nil {
-			return nil, err
-		}
+	// A stale gateway answer (e.g. PENDING after a webhook already set PAID)
+	// is ignored, the same way the webhook handler ignores out-of-order events.
+	if res.Status == p.Status || !p.Status.CanTransitionTo(res.Status) {
+		return p, nil
+	}
+	if err := s.repo.UpdateStatus(ctx, p.ID, p.Status, res.Status); err != nil {
+		return nil, err
 	}
 	return s.repo.GetByID(ctx, id)
 }

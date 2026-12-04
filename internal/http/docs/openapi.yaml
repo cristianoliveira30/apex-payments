@@ -64,11 +64,13 @@ paths:
   /payments/{id}/sync:
     post:
       summary: Sincroniza o status com o gateway
+      description: Status desatualizado do gateway (transição não permitida) é ignorado e o pagamento é devolvido como está.
       parameters: [ { $ref: "#/components/parameters/Id" } ]
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Payment" } } } }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
+        "409": { description: Status alterado por outra requisição durante a sincronização, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "502": { $ref: "#/components/responses/Error" }
   /webhooks/payments:
     post:

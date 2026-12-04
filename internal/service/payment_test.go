@@ -127,6 +127,17 @@ func TestSyncMarksPaid(t *testing.T) {
 	}
 }
 
+func TestSyncIgnoresStaleGatewayStatus(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newSvc(time.Hour) // fake gateway still says PENDING
+	p, _, _ := svc.Create(ctx, validInput())
+	_, _ = svc.HandleWebhook(ctx, WebhookInput{EventID: "e1", ExternalID: p.ExternalID, Status: domain.StatusPaid})
+	got, err := svc.Sync(ctx, p.ID)
+	if err != nil || got.Status != domain.StatusPaid {
+		t.Fatalf("want PAID kept, got err=%v payment=%+v", err, got)
+	}
+}
+
 func TestGetNotFound(t *testing.T) {
 	svc, _ := newSvc(time.Hour)
 	if _, err := svc.Get(context.Background(), "missing"); !errors.Is(err, domain.ErrNotFound) {
