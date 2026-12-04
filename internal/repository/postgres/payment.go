@@ -1,0 +1,82 @@
+// Package postgres implements domain.PaymentRepository with pgx and plain SQL.
+package postgres
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"apex-payments/internal/domain"
+)
+
+type Repo struct{ db *pgxpool.Pool }
+
+func New(db *pgxpool.Pool) *Repo { return &Repo{db: db} }
+
+const cols = `id, coalesce(external_id,''), coalesce(idempotency_key,''), amount_cents, method, status,
+	description, customer_name, customer_email, coalesce(pix_copy_paste,''), created_at, updated_at`
+
+func scan(row pgx.Row) (*domain.Payment, error) {
+	var p domain.Payment
+	err := row.Scan(&p.ID, &p.ExternalID, &p.IdempotencyKey, &p.AmountCents, &p.Method, &p.Status,
+		&p.Description, &p.CustomerName, &p.CustomerEmail, &p.PixCopyPaste, &p.CreatedAt, &p.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	return &p, err
+}
+
+func (r *Repo) Create(ctx context.Context, p *domain.Payment) error {
+	row := r.db.QueryRow(ctx, `INSERT INTO payments
+		(external_id, idempotency_key, amount_cents, method, status, description, customer_name, customer_email, pix_copy_paste)
+		VALUES ($1, nullif($2,''), $3, $4, $5, $6, $7, $8, nullif($9,''))
+		RETURNING `+cols,
+		p.ExternalID, p.IdempotencyKey, p.AmountCents, p.Method, p.Status, p.Description, p.CustomerName, p.CustomerEmail, p.PixCopyPaste)
+	saved, err := scan(row)
+	if err != nil {
+		return err
+	}
+	*p = *saved
+	return nil
+}
+
+func (r *Repo) GetByID(ctx context.Context, id string) (*domain.Payment, error) {
+	return scan(r.db.QueryRow(ctx, `SELECT `+cols+` FROM payments WHERE id = $1`, id))
+}
+
+func (r *Repo) GetByIdempotencyKey(ctx context.Context, key string) (*domain.Payment, error) {
+	return scan(r.db.QueryRow(ctx, `SELECT `+cols+` FROM payments WHERE idempotency_key = $1`, key))
+}
+
+func (r *Repo) List(ctx context.Context, f domain.ListFilter) ([]domain.Payment, error) {
+	rows, err := r.db.Query(ctx, `SELECT `+cols+` FROM payments
+		WHERE ($1 = '' OR status = $1) ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+		string(f.Status), f.Limit, f.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Payment{}
+	for rows.Next() {
+		p, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+// UpdateStatus uses optimistic locking on the previous status to avoid lost updates.
+func (r *Repo) UpdateStatus(ctx context.Context, id string, from, to domain.Status) error {
+	tag, err := r.db.Exec(ctx, `UPDATE payments SET status = $3, updated_at = now() WHERE id = $1 AND status = $2`, id, from, to)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrInvalidTransition
+	}
+	return nil
+}
