@@ -185,7 +185,7 @@ Princípio: **cada camada fala a sua língua, e o cliente recebe um erro estáve
 1. **Domínio** define erros semânticos: `ErrNotFound`, `ErrInvalidTransition`, `ErrGateway`, `ErrDuplicateKey`, `ErrDuplicateEvent` e `ValidationError` (com a mensagem de cada campo).
 2. **Adapters** traduzem para esses erros. O Postgres converte a violação de `UNIQUE` (código `23505`) em `ErrDuplicateKey`; o adapter do gateway devolve um `APIError` tipado com o status HTTP do provedor e o método `Retryable()`.
 3. **Serviço** embrulha falhas do provedor com `%w`, preservando o tipo original (`ErrGateway` + `APIError`).
-4. **HTTP** converte em uma resposta só lugar (`handleErr`), sempre no mesmo formato:
+4. **HTTP** converte o erro em resposta num único lugar (`handleErr`), sempre no mesmo formato:
 
 ```json
 { "error": { "code": "VALIDATION_ERROR", "message": "invalid fields", "fields": { "amount_cents": "must be between 1 and 100000000" } } }
