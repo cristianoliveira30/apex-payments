@@ -46,7 +46,9 @@ Fluxo de dependências: `http → service → domain ← (postgres, gateway)`.
 1. `POST /payments` valida o corpo e, se houver `Idempotency-Key` já usada, devolve o pagamento original (`200`).
 2. O serviço cria a cobrança no gateway e recebe o `external_id` (e o código PIX, quando aplicável).
 3. A transação é persistida com status `PENDING` (`201`).
-4. O status é atualizado por `POST /payments/{id}/sync`, que consulta o gateway.
+4. O status é atualizado de duas formas:
+   - **Webhook** `POST /webhooks/payments`: o provedor notifica a mudança (fluxo principal);
+   - **Sincronização** `POST /payments/{id}/sync`: a API consulta o gateway (útil se um webhook se perder).
 5. Toda mudança de status respeita a máquina de estados abaixo; transições inválidas retornam `409`.
 
 ```
@@ -54,6 +56,13 @@ PENDING ──► PAID ──► REFUNDED
    ├──────► FAILED
    └──────► CANCELED
 ```
+
+### Webhooks
+
+- **Autenticação:** header `X-Webhook-Token`, comparado em tempo constante com `WEBHOOK_SECRET` (evita timing attacks). Sem token válido: `401`.
+- **Idempotência:** cada `event_id` é gravado em `webhook_events` **na mesma transação** que a mudança de status. Se a atualização falhar, nada é gravado e o provedor pode reenviar com segurança; reenvios do mesmo evento retornam `{"result":"duplicate"}`.
+- **Eventos fora de ordem:** uma transição não permitida (ex.: `PENDING` chegando depois de `PAID`) é ignorada com `{"result":"ignored"}` e `200`, para o provedor não ficar reenviando um evento obsoleto.
+- **Concorrência:** o `UPDATE` só é aplicado se o status atual ainda for o lido (lock otimista).
 
 Falhas do provedor retornam `502 GATEWAY_ERROR`, sem expor detalhes internos ao cliente (o erro completo vai para o log).
 
@@ -76,6 +85,7 @@ A API sobe em `http://localhost:8080`. O banco é criado pelo Compose e as migra
 |---|---|---|
 | `PORT` | Porta HTTP exposta | `8080` |
 | `PAYMENT_GATEWAY` | Adapter de pagamento (`fake`) | `fake` |
+| `WEBHOOK_SECRET` | Segredo compartilhado com o provedor para autenticar webhooks (mín. 16 caracteres) | — |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Credenciais do Postgres (o Compose monta a `DATABASE_URL` com elas) | — |
 | `DATABASE_URL` | String de conexão, se rodar a API fora do Compose | — |
 
@@ -92,6 +102,7 @@ Swagger UI: **http://localhost:8080/docs/**. Especificação: `/docs/openapi.yam
 | `GET` | `/payments` | Lista com filtro `status` e paginação `limit`/`offset` |
 | `GET` | `/payments/{id}` | Consulta um pagamento |
 | `POST` | `/payments/{id}/sync` | Sincroniza o status com o gateway |
+| `POST` | `/webhooks/payments` | Recebe notificação de status do provedor (header `X-Webhook-Token`) |
 
 Exemplo:
 

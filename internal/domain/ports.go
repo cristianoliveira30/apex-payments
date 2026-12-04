@@ -22,6 +22,10 @@ type PaymentRepository interface {
 	GetByIdempotencyKey(ctx context.Context, key string) (*Payment, error)
 	List(ctx context.Context, f ListFilter) ([]Payment, error)
 	UpdateStatus(ctx context.Context, id string, from, to Status) error
+	GetByExternalID(ctx context.Context, externalID string) (*Payment, error)
+	// ApplyEvent records the webhook event and changes the status atomically.
+	// Returns ErrDuplicateEvent if the event was already processed.
+	ApplyEvent(ctx context.Context, eventID, paymentID string, from, to Status) error
 }
 
 type ListFilter struct {

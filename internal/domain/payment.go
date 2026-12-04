@@ -24,6 +24,14 @@ const (
 	MethodBoleto     Method = "BOLETO"
 )
 
+func (s Status) Valid() bool {
+	switch s {
+	case StatusPending, StatusPaid, StatusFailed, StatusCanceled, StatusRefunded:
+		return true
+	}
+	return false
+}
+
 func (m Method) Valid() bool {
 	return m == MethodPix || m == MethodCreditCard || m == MethodBoleto
 }
@@ -62,6 +70,7 @@ var (
 	ErrNotFound          = errors.New("payment not found")
 	ErrInvalidTransition = errors.New("invalid status transition")
 	ErrGateway           = errors.New("payment gateway error")
+	ErrDuplicateEvent    = errors.New("event already processed")
 )
 
 // ValidationError carries field-level messages for 422 responses.

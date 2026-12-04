@@ -69,7 +69,33 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /webhooks/payments:
+    post:
+      summary: Recebe notificação de status do provedor
+      description: Idempotente por event_id. Reenvios retornam result=duplicate; transições não permitidas retornam result=ignored.
+      security: [ { WebhookToken: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WebhookEvent" }
+            example: { event_id: evt_001, external_id: fake_09f81efb45d1e8c1, status: PAID }
+      responses:
+        "200":
+          description: Processado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { type: string, enum: [applied, duplicate, ignored] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
 components:
+  securitySchemes:
+    WebhookToken: { type: apiKey, in: header, name: X-Webhook-Token }
   parameters:
     Id: { in: path, name: id, required: true, schema: { type: string, format: uuid } }
   responses:
@@ -91,6 +117,13 @@ components:
         description: { type: string, maxLength: 255 }
         customer_name: { type: string }
         customer_email: { type: string, format: email }
+    WebhookEvent:
+      type: object
+      required: [event_id, external_id, status]
+      properties:
+        event_id: { type: string, maxLength: 128 }
+        external_id: { type: string }
+        status: { $ref: "#/components/schemas/Status" }
     Payment:
       type: object
       properties:

@@ -2,6 +2,7 @@
 package http
 
 import (
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -19,16 +20,20 @@ var docsFS embed.FS
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
 
-type Handler struct{ svc *service.PaymentService }
+type Handler struct {
+	svc           *service.PaymentService
+	webhookSecret string
+}
 
-func NewRouter(svc *service.PaymentService) http.Handler {
-	h := &Handler{svc: svc}
+func NewRouter(svc *service.PaymentService, webhookSecret string) http.Handler {
+	h := &Handler{svc: svc, webhookSecret: webhookSecret}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("POST /payments", h.create)
 	mux.HandleFunc("GET /payments", h.list)
 	mux.HandleFunc("GET /payments/{id}", h.get)
 	mux.HandleFunc("POST /payments/{id}/sync", h.sync)
+	mux.HandleFunc("POST /webhooks/payments", h.webhook)
 	mux.Handle("GET /docs/", http.FileServerFS(docsFS))
 	return logging(mux)
 }
@@ -92,6 +97,26 @@ func (h *Handler) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, p)
+}
+
+func (h *Handler) webhook(w http.ResponseWriter, r *http.Request) {
+	token := r.Header.Get("X-Webhook-Token")
+	if h.webhookSecret == "" || subtle.ConstantTimeCompare([]byte(token), []byte(h.webhookSecret)) != 1 {
+		writeErr(w, 401, "UNAUTHORIZED", "invalid webhook token", nil)
+		return
+	}
+	var in service.WebhookInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		writeErr(w, 400, "INVALID_JSON", err.Error(), nil)
+		return
+	}
+	res, err := h.svc.HandleWebhook(r.Context(), in)
+	if err != nil {
+		handleErr(w, err)
+		return
+	}
+	slog.Info("webhook", "event_id", in.EventID, "external_id", in.ExternalID, "status", in.Status, "result", res)
+	writeJSON(w, 200, map[string]string{"result": string(res)})
 }
 
 func handleErr(w http.ResponseWriter, err error) {

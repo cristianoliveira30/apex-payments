@@ -59,7 +59,7 @@ func run() error {
 	}
 
 	svc := service.NewPaymentService(postgres.New(db), gw)
-	srv := &http.Server{Addr: ":" + cfg.Port, Handler: apihttp.NewRouter(svc), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: ":" + cfg.Port, Handler: apihttp.NewRouter(svc, cfg.WebhookSecret), ReadHeaderTimeout: 5 * time.Second}
 
 	go func() {
 		<-ctx.Done()

@@ -69,6 +69,34 @@ func (r *Repo) List(ctx context.Context, f domain.ListFilter) ([]domain.Payment,
 	return out, rows.Err()
 }
 
+func (r *Repo) GetByExternalID(ctx context.Context, externalID string) (*domain.Payment, error) {
+	return scan(r.db.QueryRow(ctx, `SELECT `+cols+` FROM payments WHERE external_id = $1`, externalID))
+}
+
+func (r *Repo) ApplyEvent(ctx context.Context, eventID, paymentID string, from, to domain.Status) error {
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `INSERT INTO webhook_events (event_id, payment_id, status) VALUES ($1, $2, $3)
+			ON CONFLICT (event_id) DO NOTHING`, eventID, paymentID, to)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return domain.ErrDuplicateEvent
+		}
+		if from == to {
+			return nil
+		}
+		tag, err = tx.Exec(ctx, `UPDATE payments SET status = $3, updated_at = now() WHERE id = $1 AND status = $2`, paymentID, from, to)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return domain.ErrInvalidTransition // rolls back the event insert
+		}
+		return nil
+	})
+}
+
 // UpdateStatus uses optimistic locking on the previous status to avoid lost updates.
 func (r *Repo) UpdateStatus(ctx context.Context, id string, from, to domain.Status) error {
 	tag, err := r.db.Exec(ctx, `UPDATE payments SET status = $3, updated_at = now() WHERE id = $1 AND status = $2`, id, from, to)
