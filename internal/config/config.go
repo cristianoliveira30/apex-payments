@@ -9,8 +9,10 @@ import (
 type Config struct {
 	Port          string
 	DatabaseURL   string
-	Gateway       string // "fake" for now; real provider later
+	Gateway       string // "fake" or "juntosefaz"
 	WebhookSecret string
+	JSFBaseURL    string
+	JSFToken      string
 }
 
 func Load() (Config, error) {
@@ -19,6 +21,11 @@ func Load() (Config, error) {
 		DatabaseURL:   os.Getenv("DATABASE_URL"),
 		Gateway:       env("PAYMENT_GATEWAY", "fake"),
 		WebhookSecret: os.Getenv("WEBHOOK_SECRET"),
+		JSFBaseURL:    env("JSF_BASE_URL", "https://www.juntosefaz.com.br/gateway/api/v1"),
+		JSFToken:      os.Getenv("JSF_TOKEN"),
+	}
+	if c.Gateway == "juntosefaz" && c.JSFToken == "" {
+		return c, fmt.Errorf("JSF_TOKEN is required when PAYMENT_GATEWAY=juntosefaz")
 	}
 	if c.DatabaseURL == "" {
 		return c, fmt.Errorf("DATABASE_URL is required")

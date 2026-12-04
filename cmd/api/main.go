@@ -19,6 +19,7 @@ import (
 	"apex-payments/internal/config"
 	"apex-payments/internal/domain"
 	"apex-payments/internal/gateway/fake"
+	"apex-payments/internal/gateway/juntosefaz"
 	apihttp "apex-payments/internal/http"
 	"apex-payments/internal/repository/postgres"
 	"apex-payments/internal/service"
@@ -54,6 +55,8 @@ func run() error {
 	switch cfg.Gateway {
 	case "fake":
 		gw = fake.New(30 * time.Second)
+	case "juntosefaz":
+		gw = juntosefaz.New(cfg.JSFBaseURL, cfg.JSFToken)
 	default:
 		return fmt.Errorf("unknown PAYMENT_GATEWAY %q", cfg.Gateway)
 	}
