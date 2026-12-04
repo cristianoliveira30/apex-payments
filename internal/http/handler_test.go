@@ -1,0 +1,95 @@
+package http
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"apex-payments/internal/gateway/fake"
+	"apex-payments/internal/repository/memory"
+	"apex-payments/internal/service"
+)
+
+const secret = "test-secret-0123456789"
+
+func newServer() http.Handler {
+	return NewRouter(service.NewPaymentService(memory.New(), fake.New(time.Hour)), secret)
+}
+
+func do(h http.Handler, method, path, body string, headers ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+const validBody = `{"amount_cents":4990,"method":"PIX","customer_name":"Maria","customer_email":"maria@example.com"}`
+
+func TestCreateAndGet(t *testing.T) {
+	h := newServer()
+	rec := do(h, "POST", "/payments", validBody)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var p struct{ ID, Status string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &p)
+	if p.Status != "PENDING" {
+		t.Fatalf("status=%s", p.Status)
+	}
+	if rec := do(h, "GET", "/payments/"+p.ID, ""); rec.Code != 200 {
+		t.Fatalf("get: %d", rec.Code)
+	}
+}
+
+func TestStatusCodes(t *testing.T) {
+	h := newServer()
+	cases := []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		{"malformed json", "POST", "/payments", `{`, 400},
+		{"unknown field", "POST", "/payments", `{"amount":1}`, 400},
+		{"validation", "POST", "/payments", `{"amount_cents":-5,"method":"PIX","customer_name":"A","customer_email":"a@b.com"}`, 422},
+		{"invalid id", "GET", "/payments/123", "", 400},
+		{"not found", "GET", "/payments/00000000-0000-0000-0000-999999999999", "", 404},
+		{"list", "GET", "/payments?status=PENDING&limit=5", "", 200},
+		{"health", "GET", "/health", "", 200},
+		{"swagger", "GET", "/docs/openapi.yaml", "", 200},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if rec := do(h, c.method, c.path, c.body); rec.Code != c.want {
+				t.Errorf("got %d, want %d: %s", rec.Code, c.want, rec.Body)
+			}
+		})
+	}
+}
+
+func TestIdempotencyHeader(t *testing.T) {
+	h := newServer()
+	first := do(h, "POST", "/payments", validBody, "Idempotency-Key", "k1")
+	second := do(h, "POST", "/payments", validBody, "Idempotency-Key", "k1")
+	if first.Code != 201 || second.Code != 200 {
+		t.Fatalf("codes: %d, %d", first.Code, second.Code)
+	}
+}
+
+func TestWebhookAuth(t *testing.T) {
+	h := newServer()
+	body := `{"event_id":"e1","external_id":"x","status":"PAID"}`
+	if rec := do(h, "POST", "/webhooks/payments", body); rec.Code != 401 {
+		t.Fatalf("no token: %d", rec.Code)
+	}
+	if rec := do(h, "POST", "/webhooks/payments", body, "X-Webhook-Token", "wrong"); rec.Code != 401 {
+		t.Fatalf("wrong token: %d", rec.Code)
+	}
+	if rec := do(h, "POST", "/webhooks/payments", body, "X-Webhook-Token", secret); rec.Code != 404 {
+		t.Fatalf("valid token, unknown payment: %d", rec.Code)
+	}
+}

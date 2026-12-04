@@ -115,6 +115,18 @@ curl -X POST localhost:8080/payments \
 
 Valores são sempre em **centavos inteiros**, para evitar erros de ponto flutuante.
 
+## Testes
+
+Os testes não precisam de banco nem de rede: usam o repositório em memória (`internal/repository/memory`) e o gateway fake, que implementam as mesmas portas dos adapters reais.
+
+```bash
+go test -cover ./...
+# sem Go instalado:
+docker run --rm -v "$PWD":/src -w /src golang:1.23-alpine go test -cover ./...
+```
+
+Cobertura: máquina de estados, validação, idempotência, falha do gateway (nada é persistido), sincronização, webhook (aplicado, duplicado, fora de ordem, autenticação) e códigos HTTP (400, 401, 404, 422).
+
 ## Uso de Inteligência Artificial
 
 Usei o **Claude Code** (Anthropic) como assistente durante todo o desenvolvimento:
@@ -124,7 +136,7 @@ Usei o **Claude Code** (Anthropic) como assistente durante todo o desenvolviment
 | Leitura do desafio | Resumo dos requisitos e dos critérios de avaliação |
 | Escolha de stack e arquitetura | Comparação entre linguagens (Go, Java, C#, Python) e entre arquitetura em camadas e hexagonal. A decisão final foi minha. |
 | Projeto base | Análise de um projeto de integração com Asaas (TypeScript) de um colega, usado com autorização dele como referência de modelagem de estados, idempotência e webhooks |
-| Código | Geração do esqueleto: domínio, serviço, repositório, handlers HTTP, Dockerfile, Compose e OpenAPI |
+| Código | Geração do esqueleto (domínio, serviço, repositório, handlers HTTP, Dockerfile, Compose e OpenAPI), do webhook idempotente e dos testes automatizados |
 | Documentação | Rascunho deste README |
 
-**Revisão e validação:** revisei o código gerado e validei com `go vet`, `gofmt` e testes manuais via curl e Swagger UI contra a API rodando no Docker (criação, idempotência, validação 422, listagem com filtro). Entendo e sei explicar as decisões técnicas do projeto.
+**Revisão e validação:** revisei o código gerado e validei com `go vet`, `gofmt`, a suíte de testes automatizados e testes manuais via curl e Swagger UI contra a API rodando no Docker (criação, idempotência, validação 422, listagem com filtro). Entendo e sei explicar as decisões técnicas do projeto.

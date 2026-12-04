@@ -1,0 +1,128 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"apex-payments/internal/domain"
+	"apex-payments/internal/gateway/fake"
+	"apex-payments/internal/repository/memory"
+)
+
+type failingGateway struct{}
+
+func (failingGateway) CreateCharge(context.Context, domain.Payment) (domain.ChargeResult, error) {
+	return domain.ChargeResult{}, errors.New("provider timeout")
+}
+func (failingGateway) GetCharge(context.Context, string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{}, errors.New("provider timeout")
+}
+
+func validInput() CreateInput {
+	return CreateInput{AmountCents: 4990, Method: domain.MethodPix, CustomerName: "Maria", CustomerEmail: "maria@example.com"}
+}
+
+func newSvc(paidAfter time.Duration) (*PaymentService, *memory.Repo) {
+	repo := memory.New()
+	return NewPaymentService(repo, fake.New(paidAfter)), repo
+}
+
+func TestCreate(t *testing.T) {
+	svc, _ := newSvc(time.Hour)
+	p, created, err := svc.Create(context.Background(), validInput())
+	if err != nil || !created {
+		t.Fatalf("err=%v created=%v", err, created)
+	}
+	if p.Status != domain.StatusPending || p.ExternalID == "" || p.PixCopyPaste == "" {
+		t.Fatalf("unexpected payment: %+v", p)
+	}
+}
+
+func TestCreateValidation(t *testing.T) {
+	svc, _ := newSvc(time.Hour)
+	in := CreateInput{AmountCents: 0, Method: "DEBIT", CustomerName: " ", CustomerEmail: "nope"}
+	_, _, err := svc.Create(context.Background(), in)
+	var ve *domain.ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("want ValidationError, got %v", err)
+	}
+	for _, f := range []string{"amount_cents", "method", "customer_name", "customer_email"} {
+		if _, ok := ve.Fields[f]; !ok {
+			t.Errorf("missing field error %q", f)
+		}
+	}
+}
+
+func TestCreateIdempotent(t *testing.T) {
+	svc, _ := newSvc(time.Hour)
+	in := validInput()
+	in.IdempotencyKey = "order-1"
+	first, _, _ := svc.Create(context.Background(), in)
+	second, created, err := svc.Create(context.Background(), in)
+	if err != nil || created || second.ID != first.ID {
+		t.Fatalf("retry should return original: err=%v created=%v ids=%s/%s", err, created, first.ID, second.ID)
+	}
+}
+
+func TestCreateGatewayFailureIsNotPersisted(t *testing.T) {
+	repo := memory.New()
+	svc := NewPaymentService(repo, failingGateway{})
+	_, _, err := svc.Create(context.Background(), validInput())
+	if !errors.Is(err, domain.ErrGateway) {
+		t.Fatalf("want ErrGateway, got %v", err)
+	}
+	if list, _ := repo.List(context.Background(), domain.ListFilter{Limit: 10}); len(list) != 0 {
+		t.Fatalf("nothing should be persisted, got %d", len(list))
+	}
+}
+
+func TestSyncMarksPaid(t *testing.T) {
+	svc, _ := newSvc(0)
+	p, _, _ := svc.Create(context.Background(), validInput())
+	got, err := svc.Sync(context.Background(), p.ID)
+	if err != nil || got.Status != domain.StatusPaid {
+		t.Fatalf("err=%v status=%v", err, got)
+	}
+}
+
+func TestGetNotFound(t *testing.T) {
+	svc, _ := newSvc(time.Hour)
+	if _, err := svc.Get(context.Background(), "missing"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
+
+func TestWebhook(t *testing.T) {
+	ctx := context.Background()
+	svc, repo := newSvc(time.Hour)
+	p, _, _ := svc.Create(ctx, validInput())
+	ev := WebhookInput{EventID: "e1", ExternalID: p.ExternalID, Status: domain.StatusPaid}
+
+	if res, err := svc.HandleWebhook(ctx, ev); err != nil || res != WebhookApplied {
+		t.Fatalf("first: res=%v err=%v", res, err)
+	}
+	if res, _ := svc.HandleWebhook(ctx, ev); res != WebhookDuplicate {
+		t.Fatalf("replay: want duplicate, got %v", res)
+	}
+	old := WebhookInput{EventID: "e0", ExternalID: p.ExternalID, Status: domain.StatusPending}
+	if res, _ := svc.HandleWebhook(ctx, old); res != WebhookIgnored {
+		t.Fatalf("out of order: want ignored, got %v", res)
+	}
+	if got, _ := repo.GetByID(ctx, p.ID); got.Status != domain.StatusPaid {
+		t.Fatalf("status should stay PAID, got %v", got.Status)
+	}
+}
+
+func TestWebhookValidationAndUnknownPayment(t *testing.T) {
+	svc, _ := newSvc(time.Hour)
+	var ve *domain.ValidationError
+	if _, err := svc.HandleWebhook(context.Background(), WebhookInput{}); !errors.As(err, &ve) {
+		t.Fatalf("want ValidationError, got %v", err)
+	}
+	_, err := svc.HandleWebhook(context.Background(), WebhookInput{EventID: "e", ExternalID: "nope", Status: domain.StatusPaid})
+	if !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
