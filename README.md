@@ -125,7 +125,19 @@ go test -cover ./...
 docker run --rm -v "$PWD":/src -w /src golang:1.23-alpine go test -cover ./...
 ```
 
-Cobertura: máquina de estados, validação, idempotência, falha do gateway (nada é persistido), sincronização, webhook (aplicado, duplicado, fora de ordem, autenticação) e códigos HTTP (400, 401, 404, 422).
+Cobertura: máquina de estados, validação, idempotência (incluindo 20 requisições simultâneas com a mesma chave gerando uma única cobrança), falha do gateway (pagamento fica `FAILED`), sincronização com status desatualizado, webhook (aplicado, duplicado, fora de ordem, autenticação) e códigos HTTP (400, 401, 404, 422).
+
+### Testes de integração (Postgres)
+
+Rodam apenas quando `DATABASE_URL` está definida (sem ela, são ignorados). Verificam que a chave de idempotência duplicada é detectada e que a transação do webhook faz rollback do evento quando a mudança de status falha. Com o Compose rodando:
+
+```bash
+docker compose up -d
+set -a; . ./.env; set +a
+docker run --rm --network apex-payments_default -v "$PWD":/src -w /src \
+  -e DATABASE_URL="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/$POSTGRES_DB?sslmode=disable" \
+  golang:1.23-alpine go test ./internal/repository/postgres/
+```
 
 ## Uso de Inteligência Artificial
 
