@@ -1,0 +1,119 @@
+# Apex Payments API
+
+API HTTP para **criar e consultar transações de pagamento**, integrada a um gateway de pagamentos em ambiente de testes. Desenvolvida como desafio técnico para a vaga de Desenvolvedor Back-end Júnior.
+
+## Objetivo
+
+Expor uma API simples e consistente para uma loja virtual registrar cobranças (PIX, cartão de crédito ou boleto), acompanhar o status de cada uma e mantê-lo sincronizado com o provedor de pagamento, sem duplicar transações.
+
+## Tecnologias
+
+| | |
+|---|---|
+| Linguagem | Go 1.23 |
+| HTTP | `net/http` da biblioteca padrão (roteamento por método/path do Go 1.22+) |
+| Banco | PostgreSQL 17 com [pgx](https://github.com/jackc/pgx) e SQL puro parametrizado |
+| Documentação | OpenAPI 3 + Swagger UI |
+| Logs | `log/slog` em JSON |
+| Execução | Docker (imagem distroless, ~20 MB, usuário não-root) + Docker Compose |
+
+## Arquitetura
+
+Hexagonal (Ports & Adapters). O núcleo define interfaces (portas) e não conhece detalhes de HTTP, banco ou provedor.
+
+```
+cmd/api/                 composição: lê config, conecta adapters e sobe o servidor
+internal/
+  domain/                entidade Payment, status, transições válidas e portas
+  service/               casos de uso: criar, consultar, listar, sincronizar
+  gateway/fake/          adapter de gateway simulado (desenvolvimento)
+  repository/postgres/   adapter de persistência
+  http/                  adapter de entrada: rotas, validação, erros, Swagger
+  config/                variáveis de ambiente
+migrations/              SQL embutido no binário, aplicado na inicialização
+```
+
+Fluxo de dependências: `http → service → domain ← (postgres, gateway)`.
+
+**Por que hexagonal:** o gateway de pagamento é a parte mais sujeita a mudança (o desafio permite dois provedores). Com a porta `PaymentGateway`, trocar de provedor é escrever um novo adapter e mudar a variável `PAYMENT_GATEWAY`, sem tocar na regra de negócio. Também permite testar os casos de uso sem rede nem banco.
+
+## Integração de pagamentos
+
+> **Status:** o adapter do provedor real (Juntos Se Faz) está em desenvolvimento. Enquanto isso, a API roda com o adapter `fake`, que implementa a mesma interface e simula o ciclo de vida de uma cobrança no sandbox.
+
+### Fluxo
+
+1. `POST /payments` valida o corpo e, se houver `Idempotency-Key` já usada, devolve o pagamento original (`200`).
+2. O serviço cria a cobrança no gateway e recebe o `external_id` (e o código PIX, quando aplicável).
+3. A transação é persistida com status `PENDING` (`201`).
+4. O status é atualizado por `POST /payments/{id}/sync`, que consulta o gateway.
+5. Toda mudança de status respeita a máquina de estados abaixo; transições inválidas retornam `409`.
+
+```
+PENDING ──► PAID ──► REFUNDED
+   ├──────► FAILED
+   └──────► CANCELED
+```
+
+Falhas do provedor retornam `502 GATEWAY_ERROR`, sem expor detalhes internos ao cliente (o erro completo vai para o log).
+
+## Como executar
+
+Pré-requisito: Docker com Docker Compose.
+
+```bash
+git clone https://github.com/cristianoliveira30/apex-payments.git
+cd apex-payments
+cp .env.example .env        # ajuste a senha do banco
+docker compose up -d --build
+```
+
+A API sobe em `http://localhost:8080`. O banco é criado pelo Compose e as migrations são aplicadas automaticamente na inicialização.
+
+### Variáveis de ambiente
+
+| Variável | Descrição | Padrão |
+|---|---|---|
+| `PORT` | Porta HTTP exposta | `8080` |
+| `PAYMENT_GATEWAY` | Adapter de pagamento (`fake`) | `fake` |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Credenciais do Postgres (o Compose monta a `DATABASE_URL` com elas) | — |
+| `DATABASE_URL` | String de conexão, se rodar a API fora do Compose | — |
+
+O `.env` está no `.gitignore`; nenhum segredo é versionado.
+
+## Documentação da API (Swagger)
+
+Swagger UI: **http://localhost:8080/docs/**. Especificação: `/docs/openapi.yaml`.
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `GET` | `/health` | Health check |
+| `POST` | `/payments` | Cria um pagamento (aceita header `Idempotency-Key`) |
+| `GET` | `/payments` | Lista com filtro `status` e paginação `limit`/`offset` |
+| `GET` | `/payments/{id}` | Consulta um pagamento |
+| `POST` | `/payments/{id}/sync` | Sincroniza o status com o gateway |
+
+Exemplo:
+
+```bash
+curl -X POST localhost:8080/payments \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: pedido-123' \
+  -d '{"amount_cents":4990,"method":"PIX","description":"Pedido #123","customer_name":"Maria Silva","customer_email":"maria@example.com"}'
+```
+
+Valores são sempre em **centavos inteiros**, para evitar erros de ponto flutuante.
+
+## Uso de Inteligência Artificial
+
+Usei o **Claude Code** (Anthropic) como assistente durante todo o desenvolvimento:
+
+| Etapa | Como a IA foi usada |
+|---|---|
+| Leitura do desafio | Resumo dos requisitos e dos critérios de avaliação |
+| Escolha de stack e arquitetura | Comparação entre linguagens (Go, Java, C#, Python) e entre arquitetura em camadas e hexagonal. A decisão final foi minha. |
+| Projeto base | Análise de um projeto de integração com Asaas (TypeScript) de um colega, usado com autorização dele como referência de modelagem de estados, idempotência e webhooks |
+| Código | Geração do esqueleto: domínio, serviço, repositório, handlers HTTP, Dockerfile, Compose e OpenAPI |
+| Documentação | Rascunho deste README |
+
+**Revisão e validação:** revisei o código gerado e validei com `go vet`, `gofmt` e testes manuais via curl e Swagger UI contra a API rodando no Docker (criação, idempotência, validação 422, listagem com filtro). Entendo e sei explicar as decisões técnicas do projeto.
