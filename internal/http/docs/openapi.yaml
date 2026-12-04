@@ -37,6 +37,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+        "503": { description: Provedor temporariamente indisponível (429/5xx); header Retry-After indica quando tentar de novo, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
     get:
       summary: Lista pagamentos
       parameters:
@@ -72,6 +73,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { description: Status alterado por outra requisição durante a sincronização, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "502": { $ref: "#/components/responses/Error" }
+        "503": { description: Provedor temporariamente indisponível (429/5xx); header Retry-After indica quando tentar de novo, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /webhooks/payments:
     post:
       summary: Recebe notificação de status do provedor

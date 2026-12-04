@@ -88,9 +88,9 @@ func (s *PaymentService) Create(ctx context.Context, in CreateInput) (*domain.Pa
 	res, err := s.gateway.CreateCharge(ctx, *p)
 	if err != nil {
 		if uerr := s.repo.UpdateStatus(ctx, p.ID, domain.StatusPending, domain.StatusFailed); uerr != nil {
-			return nil, false, errors.Join(fmt.Errorf("%w: %v", domain.ErrGateway, err), uerr)
+			return nil, false, errors.Join(fmt.Errorf("%w: %w", domain.ErrGateway, err), uerr)
 		}
-		return nil, false, fmt.Errorf("%w: %v", domain.ErrGateway, err)
+		return nil, false, fmt.Errorf("%w: %w", domain.ErrGateway, err)
 	}
 	if err := s.repo.AttachCharge(ctx, p.ID, res); err != nil {
 		return nil, false, err
@@ -118,7 +118,7 @@ func (s *PaymentService) Sync(ctx context.Context, id string) (*domain.Payment, 
 	}
 	res, err := s.gateway.GetCharge(ctx, p.ExternalID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", domain.ErrGateway, err)
+		return nil, fmt.Errorf("%w: %w", domain.ErrGateway, err)
 	}
 	// A stale gateway answer (e.g. PENDING after a webhook already set PAID)
 	// is ignored, the same way the webhook handler ignores out-of-order events.

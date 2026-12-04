@@ -1,14 +1,18 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"apex-payments/internal/domain"
 	"apex-payments/internal/gateway/fake"
+	"apex-payments/internal/gateway/juntosefaz"
 	"apex-payments/internal/repository/memory"
 	"apex-payments/internal/service"
 )
@@ -81,6 +85,37 @@ func TestIdempotencyHeader(t *testing.T) {
 	second := do(h, "POST", "/payments", validBody, "Idempotency-Key", "k1")
 	if first.Code != 201 || second.Code != 200 {
 		t.Fatalf("codes: %d, %d", first.Code, second.Code)
+	}
+}
+
+type errGateway struct{ err error }
+
+func (g errGateway) CreateCharge(context.Context, domain.Payment) (domain.ChargeResult, error) {
+	return domain.ChargeResult{}, g.err
+}
+func (g errGateway) GetCharge(context.Context, string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{}, g.err
+}
+
+func TestGatewayErrorStatus(t *testing.T) {
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{&juntosefaz.APIError{Status: 503, Code: "sandbox_unavailable"}, 503},
+		{&juntosefaz.APIError{Status: 429, Code: "rate_limited"}, 503},
+		{&juntosefaz.APIError{Status: 401, Code: "invalid_token"}, 502},
+		{errors.New("connection refused"), 502},
+	}
+	for _, c := range cases {
+		h := NewRouter(service.NewPaymentService(memory.New(), errGateway{c.err}), secret)
+		rec := do(h, "POST", "/payments", validBody)
+		if rec.Code != c.want {
+			t.Errorf("%v: got %d, want %d", c.err, rec.Code, c.want)
+		}
+		if c.want == 503 && rec.Header().Get("Retry-After") == "" {
+			t.Errorf("%v: missing Retry-After", c.err)
+		}
 	}
 }
 

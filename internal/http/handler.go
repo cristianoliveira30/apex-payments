@@ -149,7 +149,13 @@ func handleErr(w http.ResponseWriter, err error) {
 		writeErr(w, 409, "INVALID_TRANSITION", err.Error(), nil)
 	case errors.Is(err, domain.ErrGateway):
 		slog.Error("gateway failure", "err", err)
-		writeErr(w, 502, "GATEWAY_ERROR", "payment provider unavailable", nil)
+		var r interface{ Retryable() bool }
+		if errors.As(err, &r) && r.Retryable() {
+			w.Header().Set("Retry-After", "30")
+			writeErr(w, 503, "GATEWAY_UNAVAILABLE", "payment provider temporarily unavailable, retry later", nil)
+			return
+		}
+		writeErr(w, 502, "GATEWAY_ERROR", "payment provider rejected or failed the request", nil)
 	default:
 		slog.Error("internal error", "err", err)
 		writeErr(w, 500, "INTERNAL_ERROR", "unexpected error", nil)
