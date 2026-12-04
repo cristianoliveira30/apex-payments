@@ -110,6 +110,44 @@ func (s *PaymentService) List(ctx context.Context, f domain.ListFilter) ([]domai
 	return s.repo.List(ctx, f)
 }
 
+// Cancel cancels a PENDING payment at the gateway, then locally.
+func (s *PaymentService) Cancel(ctx context.Context, id, reason string) (*domain.Payment, error) {
+	return s.gatewayAction(ctx, id, domain.StatusCanceled, reason, s.gateway.CancelCharge)
+}
+
+// Refund refunds a PAID payment at the gateway, then locally.
+func (s *PaymentService) Refund(ctx context.Context, id, reason string) (*domain.Payment, error) {
+	return s.gatewayAction(ctx, id, domain.StatusRefunded, reason, s.gateway.RefundCharge)
+}
+
+// gatewayAction checks the transition locally before calling the provider, so an
+// invalid request (e.g. refunding a PENDING payment) never reaches the gateway.
+// The staging API does not validate transitions itself, so this check is ours.
+func (s *PaymentService) gatewayAction(ctx context.Context, id string, target domain.Status, reason string,
+	call func(ctx context.Context, externalID, reason string) (domain.ChargeResult, error)) (*domain.Payment, error) {
+	if len(reason) > 255 {
+		return nil, &domain.ValidationError{Fields: map[string]string{"reason": "max 255 characters"}}
+	}
+	p, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !p.Status.CanTransitionTo(target) || p.ExternalID == "" {
+		return nil, fmt.Errorf("%w: cannot go from %s to %s", domain.ErrInvalidTransition, p.Status, target)
+	}
+	res, err := call(ctx, p.ExternalID, reason)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", domain.ErrGateway, err)
+	}
+	if res.Status != target {
+		return nil, fmt.Errorf("%w: gateway answered %s, expected %s", domain.ErrGateway, res.Status, target)
+	}
+	if err := s.repo.UpdateStatus(ctx, p.ID, p.Status, target); err != nil {
+		return nil, err
+	}
+	return s.repo.GetByID(ctx, id)
+}
+
 // Sync pulls the current status from the gateway and applies it if the transition is valid.
 func (s *PaymentService) Sync(ctx context.Context, id string) (*domain.Payment, error) {
 	p, err := s.repo.GetByID(ctx, id)

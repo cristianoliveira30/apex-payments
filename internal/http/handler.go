@@ -2,10 +2,12 @@
 package http
 
 import (
+	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -33,6 +35,8 @@ func NewRouter(svc *service.PaymentService, webhookSecret string) http.Handler {
 	mux.HandleFunc("GET /payments", h.list)
 	mux.HandleFunc("GET /payments/{id}", h.get)
 	mux.HandleFunc("POST /payments/{id}/sync", h.sync)
+	mux.HandleFunc("POST /payments/{id}/cancel", h.action(svc.Cancel))
+	mux.HandleFunc("POST /payments/{id}/refund", h.action(svc.Refund))
 	mux.HandleFunc("POST /webhooks/payments", h.webhook)
 	mux.Handle("GET /docs/", http.FileServerFS(docsFS))
 	return logging(mux)
@@ -116,6 +120,32 @@ func (h *Handler) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, p)
+}
+
+// action handles cancel and refund: same input ({"reason"} optional), same output.
+func (h *Handler) action(run func(ctx context.Context, id, reason string) (*domain.Payment, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if !uuidRe.MatchString(id) {
+			writeErr(w, 400, "INVALID_ID", "id must be a UUID", nil)
+			return
+		}
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) { // empty body is allowed
+			writeErr(w, 400, "INVALID_JSON", err.Error(), nil)
+			return
+		}
+		p, err := run(r.Context(), id, in.Reason)
+		if err != nil {
+			handleErr(w, err)
+			return
+		}
+		writeJSON(w, 200, p)
+	}
 }
 
 func (h *Handler) webhook(w http.ResponseWriter, r *http.Request) {

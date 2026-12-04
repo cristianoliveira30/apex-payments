@@ -96,6 +96,32 @@ func (g errGateway) CreateCharge(context.Context, domain.Payment) (domain.Charge
 func (g errGateway) GetCharge(context.Context, string) (domain.ChargeResult, error) {
 	return domain.ChargeResult{}, g.err
 }
+func (g errGateway) CancelCharge(context.Context, string, string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{}, g.err
+}
+func (g errGateway) RefundCharge(context.Context, string, string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{}, g.err
+}
+
+func TestCancelRefundRoutes(t *testing.T) {
+	h := newServer()
+	var p struct{ ID string }
+	_ = json.Unmarshal(do(h, "POST", "/payments", validBody).Body.Bytes(), &p)
+
+	if rec := do(h, "POST", "/payments/"+p.ID+"/refund", ""); rec.Code != 409 {
+		t.Fatalf("refund pending: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(h, "POST", "/payments/"+p.ID+"/cancel", `{"bogus":1}`); rec.Code != 400 {
+		t.Fatalf("unknown field: %d", rec.Code)
+	}
+	rec := do(h, "POST", "/payments/"+p.ID+"/cancel", `{"reason":"test"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"CANCELED"`) {
+		t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(h, "POST", "/payments/00000000-0000-0000-0000-999999999999/cancel", ""); rec.Code != 404 {
+		t.Fatalf("cancel unknown: %d", rec.Code)
+	}
+}
 
 func TestGatewayErrorStatus(t *testing.T) {
 	cases := []struct {

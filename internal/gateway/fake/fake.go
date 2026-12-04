@@ -37,6 +37,14 @@ func (g *Gateway) CreateCharge(_ context.Context, p domain.Payment) (domain.Char
 	return res, nil
 }
 
+func (g *Gateway) CancelCharge(_ context.Context, id, _ string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{ExternalID: id, Status: domain.StatusCanceled}, nil
+}
+
+func (g *Gateway) RefundCharge(_ context.Context, id, _ string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{ExternalID: id, Status: domain.StatusRefunded}, nil
+}
+
 func (g *Gateway) GetCharge(_ context.Context, id string) (domain.ChargeResult, error) {
 	g.mu.Lock()
 	created, ok := g.charges[id]

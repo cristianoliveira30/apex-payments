@@ -119,6 +119,30 @@ func TestGetChargeEscapesID(t *testing.T) {
 	}
 }
 
+func TestCancelAndRefundCallDocumentedRoutes(t *testing.T) {
+	for action, want := range map[string]domain.Status{"cancel": domain.StatusCanceled, "refund": domain.StatusRefunded} {
+		c := server(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" || r.URL.Path != "/payments/payments_abc/"+action {
+				t.Errorf("got %s %s", r.Method, r.URL.Path)
+			}
+			raw, _ := io.ReadAll(r.Body)
+			if string(raw) != `{"reason":"teste"}` {
+				t.Errorf("body: %s", raw)
+			}
+			status := map[string]string{"cancel": "cancelled", "refund": "refunded"}[action]
+			_, _ = w.Write([]byte(`{"id":"payments_abc","status":"` + status + `"}`))
+		})
+		call := c.CancelCharge
+		if action == "refund" {
+			call = c.RefundCharge
+		}
+		res, err := call(context.Background(), "payments_abc", "teste")
+		if err != nil || res.Status != want {
+			t.Errorf("%s: %+v %v", action, res, err)
+		}
+	}
+}
+
 func TestTimeout(t *testing.T) {
 	c := server(t, func(w http.ResponseWriter, r *http.Request) {
 		select {

@@ -74,6 +74,34 @@ paths:
         "409": { description: Status alterado por outra requisição durante a sincronização, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "502": { $ref: "#/components/responses/Error" }
         "503": { description: Provedor temporariamente indisponível (429/5xx); header Retry-After indica quando tentar de novo, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /payments/{id}/cancel:
+    post:
+      summary: Cancela um pagamento PENDING
+      description: Chama POST /payments/:id/cancel no gateway e só então atualiza o status local para CANCELED.
+      parameters: [ { $ref: "#/components/parameters/Id" } ]
+      requestBody: { $ref: "#/components/requestBodies/Reason" }
+      responses:
+        "200": { description: Cancelado, content: { application/json: { schema: { $ref: "#/components/schemas/Payment" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: Pagamento não está PENDING, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { description: Provedor temporariamente indisponível, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /payments/{id}/refund:
+    post:
+      summary: Estorna um pagamento PAID
+      description: Chama POST /payments/:id/refund no gateway e só então atualiza o status local para REFUNDED.
+      parameters: [ { $ref: "#/components/parameters/Id" } ]
+      requestBody: { $ref: "#/components/requestBodies/Reason" }
+      responses:
+        "200": { description: Estornado, content: { application/json: { schema: { $ref: "#/components/schemas/Payment" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: Pagamento não está PAID, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { description: Provedor temporariamente indisponível, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /webhooks/payments:
     post:
       summary: Recebe notificação de status do provedor
@@ -99,6 +127,16 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
 components:
+  requestBodies:
+    Reason:
+      required: false
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              reason: { type: string, maxLength: 255 }
+          example: { reason: Cliente desistiu da compra }
   securitySchemes:
     WebhookToken: { type: apiKey, in: header, name: X-Webhook-Token }
   parameters:

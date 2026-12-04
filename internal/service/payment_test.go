@@ -21,6 +21,12 @@ func (failingGateway) CreateCharge(context.Context, domain.Payment) (domain.Char
 func (failingGateway) GetCharge(context.Context, string) (domain.ChargeResult, error) {
 	return domain.ChargeResult{}, errors.New("provider timeout")
 }
+func (failingGateway) CancelCharge(context.Context, string, string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{}, errors.New("provider timeout")
+}
+func (failingGateway) RefundCharge(context.Context, string, string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{}, errors.New("provider timeout")
+}
 
 func validInput() CreateInput {
 	return CreateInput{AmountCents: 4990, Method: domain.MethodPix, CustomerName: "Maria", CustomerEmail: "maria@example.com"}
@@ -83,8 +89,9 @@ func TestCreateGatewayFailureMarksFailed(t *testing.T) {
 
 // countingGateway counts charges, to prove concurrent retries charge only once.
 type countingGateway struct {
-	mu sync.Mutex
-	n  int
+	*fake.Gateway // cancel/refund, unused here
+	mu            sync.Mutex
+	n             int
 }
 
 func (g *countingGateway) CreateCharge(context.Context, domain.Payment) (domain.ChargeResult, error) {
@@ -95,6 +102,58 @@ func (g *countingGateway) CreateCharge(context.Context, domain.Payment) (domain.
 }
 func (g *countingGateway) GetCharge(context.Context, string) (domain.ChargeResult, error) {
 	return domain.ChargeResult{}, nil
+}
+
+func TestCancelAndRefund(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newSvc(time.Hour)
+
+	pending, _, _ := svc.Create(ctx, validInput())
+	if _, err := svc.Refund(ctx, pending.ID, ""); !errors.Is(err, domain.ErrInvalidTransition) {
+		t.Fatalf("refund PENDING: want ErrInvalidTransition, got %v", err)
+	}
+	got, err := svc.Cancel(ctx, pending.ID, "customer gave up")
+	if err != nil || got.Status != domain.StatusCanceled {
+		t.Fatalf("cancel: %v %+v", err, got)
+	}
+	if _, err := svc.Cancel(ctx, pending.ID, ""); !errors.Is(err, domain.ErrInvalidTransition) {
+		t.Fatalf("cancel twice: want ErrInvalidTransition, got %v", err)
+	}
+
+	paid, _, _ := svc.Create(ctx, validInput())
+	_, _ = svc.HandleWebhook(ctx, WebhookInput{EventID: "e-paid", ExternalID: paid.ExternalID, Status: domain.StatusPaid})
+	if _, err := svc.Cancel(ctx, paid.ID, ""); !errors.Is(err, domain.ErrInvalidTransition) {
+		t.Fatalf("cancel PAID: want ErrInvalidTransition, got %v", err)
+	}
+	if got, err := svc.Refund(ctx, paid.ID, ""); err != nil || got.Status != domain.StatusRefunded {
+		t.Fatalf("refund: %v %+v", err, got)
+	}
+}
+
+// wrongStatusGateway answers cancel with a status other than CANCELED.
+type wrongStatusGateway struct{ *fake.Gateway }
+
+func (wrongStatusGateway) CancelCharge(_ context.Context, id, _ string) (domain.ChargeResult, error) {
+	return domain.ChargeResult{ExternalID: id, Status: domain.StatusPending}, nil
+}
+
+func TestCancelGatewayFailureKeepsStatus(t *testing.T) {
+	ctx := context.Background()
+	for name, gw := range map[string]domain.PaymentGateway{
+		"error":        failingGateway{},
+		"wrong status": wrongStatusGateway{fake.New(time.Hour)},
+	} {
+		repo := memory.New()
+		p := &domain.Payment{AmountCents: 1, Method: domain.MethodPix, Status: domain.StatusPending, ExternalID: "x"}
+		_ = repo.Create(ctx, p)
+		_, err := NewPaymentService(repo, gw).Cancel(ctx, p.ID, "")
+		if !errors.Is(err, domain.ErrGateway) {
+			t.Errorf("%s: want ErrGateway, got %v", name, err)
+		}
+		if got, _ := repo.GetByID(ctx, p.ID); got.Status != domain.StatusPending {
+			t.Errorf("%s: status changed to %s", name, got.Status)
+		}
+	}
 }
 
 func TestCreateConcurrentSameKeyChargesOnce(t *testing.T) {

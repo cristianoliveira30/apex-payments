@@ -7,6 +7,8 @@ import "context"
 type PaymentGateway interface {
 	CreateCharge(ctx context.Context, p Payment) (ChargeResult, error)
 	GetCharge(ctx context.Context, externalID string) (ChargeResult, error)
+	CancelCharge(ctx context.Context, externalID, reason string) (ChargeResult, error)
+	RefundCharge(ctx context.Context, externalID, reason string) (ChargeResult, error)
 }
 
 type ChargeResult struct {

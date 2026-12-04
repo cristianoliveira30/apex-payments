@@ -91,6 +91,29 @@ func (c *Client) GetCharge(ctx context.Context, externalID string) (domain.Charg
 	return toResult(res)
 }
 
+type actionRequest struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+// CancelCharge calls POST /payments/:id/cancel.
+func (c *Client) CancelCharge(ctx context.Context, externalID, reason string) (domain.ChargeResult, error) {
+	return c.action(ctx, externalID, "cancel", reason)
+}
+
+// RefundCharge calls POST /payments/:id/refund.
+func (c *Client) RefundCharge(ctx context.Context, externalID, reason string) (domain.ChargeResult, error) {
+	return c.action(ctx, externalID, "refund", reason)
+}
+
+func (c *Client) action(ctx context.Context, externalID, action, reason string) (domain.ChargeResult, error) {
+	var res chargeResponse
+	path := "/payments/" + url.PathEscape(externalID) + "/" + action
+	if err := c.do(ctx, http.MethodPost, path, actionRequest{Reason: reason}, &res); err != nil {
+		return domain.ChargeResult{}, err
+	}
+	return toResult(res)
+}
+
 func toResult(r chargeResponse) (domain.ChargeResult, error) {
 	if r.ID == "" {
 		return domain.ChargeResult{}, errors.New("juntosefaz: response without id")
