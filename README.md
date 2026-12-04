@@ -57,6 +57,8 @@ Swagger UI: **http://localhost:8080/docs/** · Especificação: `/docs/openapi.y
 | `GET` | `/payments` | Lista com filtro `status` e paginação `limit`/`offset` |
 | `GET` | `/payments/{id}` | Consulta um pagamento |
 | `POST` | `/payments/{id}/sync` | Consulta o status no gateway e atualiza localmente |
+| `POST` | `/payments/{id}/cancel` | Cancela um pagamento `PENDING` (corpo opcional `{"reason": "..."}`) |
+| `POST` | `/payments/{id}/refund` | Estorna um pagamento `PAID` (corpo opcional `{"reason": "..."}`) |
 | `POST` | `/webhooks/payments` | Recebe notificação de status (header `X-Webhook-Token`) |
 
 ```bash
@@ -110,6 +112,14 @@ A regra de dependência é uma só: **tudo aponta para `domain`**. `service` nã
 3. **Persistência primeiro** — grava o pagamento como `PENDING`. A chave é `UNIQUE` no banco: se duas requisições iguais chegam juntas, só uma passa; a outra recebe o pagamento já criado.
 4. **Cobrança no gateway** — chama `POST /payments` do Juntos Se Faz e salva o `id` externo e o código PIX (`201`).
 5. **Atualização de status** — por **webhook** (`POST /webhooks/payments`) ou por **sincronização** (`POST /payments/{id}/sync`).
+6. **Cancelamento e estorno** — `POST /payments/{id}/cancel` e `/refund` chamam as rotas de mesmo nome do provedor. A transição é **validada localmente antes** de chamar o gateway (a API de staging não valida estado anterior), e o status local só muda se o provedor confirmar o status esperado. Se o provedor falhar, o pagamento fica como estava.
+
+| Rota da API | Rota no Juntos Se Faz |
+|---|---|
+| `POST /payments` | `POST /payments` |
+| `POST /payments/{id}/sync` | `GET /payments/:id` |
+| `POST /payments/{id}/cancel` | `POST /payments/:id/cancel` |
+| `POST /payments/{id}/refund` | `POST /payments/:id/refund` |
 
 Máquina de estados (qualquer outra transição é recusada):
 
@@ -235,7 +245,8 @@ Os testes unitários não precisam de banco nem de rede: usam o repositório em 
 - falha do gateway (pagamento fica `FAILED`), mapeamento `503` vs `502`;
 - sincronização com status desatualizado;
 - webhook: aplicado, duplicado, fora de ordem, autenticação;
-- adapter Juntos Se Faz contra um servidor HTTP simulado: contrato da requisição, conversão de centavos, mapeamento de status, erros 401/422/429/503, resposta inválida, escape do id na URL e timeout;
+- cancelamento e estorno: transições inválidas recusadas sem chamar o gateway, e status mantido se o provedor falhar ou responder um status inesperado;
+- adapter Juntos Se Faz contra um servidor HTTP simulado: contrato da requisição, rotas de cancel/refund, conversão de centavos, mapeamento de status, erros 401/422/429/503, resposta inválida, escape do id na URL e timeout;
 - códigos HTTP 400, 401, 404, 422, 502, 503.
 
 ### Testes de integração (Postgres)
@@ -254,6 +265,7 @@ docker run --rm --network apex-payments_default -v "$PWD":/src -w /src \
 
 ## Limitações conhecidas
 
+- **O adapter Juntos Se Faz não foi validado contra a API real.** A ativação da conta de sandbox exigia um pagamento, o que não faz sentido para um ambiente de testes, então optei por não pagar. O adapter foi escrito a partir da [documentação pública](https://www.juntosefaz.com.br/gateway/docs) e testado contra um servidor HTTP que reproduz os contratos documentados (requisições, respostas e erros). Confirmei apenas que a API está no ar (responde `401 invalid_token` sem token). Para usar, basta preencher `JSF_TOKEN` e definir `PAYMENT_GATEWAY=juntosefaz`.
 - **O staging do Juntos Se Faz não persiste nada**: `GET /payments/:id` sempre responde `pending`. Por isso o `sync` com o gateway real não muda o status; a mudança é demonstrada pelo webhook.
 - **O provedor não envia webhooks reais** no staging (o recurso `webhooks` deles também é simulado). O endpoint `/webhooks/payments` usa um formato genérico (`event_id`, `external_id`, `status`) e pode ser testado pelo Swagger ou cURL.
 - **O staging tem horário de funcionamento** (06:00–00:00). Fora dele, a API responde `503 GATEWAY_UNAVAILABLE`.
